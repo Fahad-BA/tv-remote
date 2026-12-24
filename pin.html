@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#eef0f3">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Remote">
+<title>TV Remote - PIN</title>
+<link rel="icon" type="image/x-icon" href="favicon.ico">
+<link rel="icon" type="image/svg+xml" id="faviconLink" href="favicon.svg">
+<link rel="apple-touch-icon" id="appleIcon" href="apple-touch-icon.png">
+<style>
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+    background:linear-gradient(180deg,#f2f3f6,#e3e6ec); font-family:-apple-system,"Segoe UI",Tahoma,Arial,sans-serif; color:#22262e;
+    -webkit-user-select:none; user-select:none; padding:16px; }
+  .card { width:100%; background:linear-gradient(180deg,#fff,#f4f5f7); border:none; border-radius:0;
+    padding:28px 24px 24px; box-shadow:none; min-height:100dvh; display:flex; flex-direction:column; justify-content:center; text-align:center; }
+  .ttl { font-size:17px; font-weight:700; }
+  .sub { font-size:12.5px; color:#8a919d; margin-top:4px; }
+  .dots { display:flex; gap:12px; justify-content:center; margin:22px 0 6px; direction:ltr; }
+  .dot { width:15px; height:15px; border-radius:50%; border:2px solid #c3c9d4; transition:all .15s; }
+  .dot.on { background:#22262e; border-color:#22262e; transform:scale(1.12); }
+  .dots.shake { animation:shk .4s; }
+  @keyframes shk { 0%,100%{transform:translateX(0)} 20%{transform:translateX(-9px)} 40%{transform:translateX(9px)} 60%{transform:translateX(-6px)} 80%{transform:translateX(6px)} }
+  .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:16px; direction:ltr; }
+  .pad button { padding:15px 0; font-size:21px; font-weight:600; background:#eef0f3; border:1px solid #e2e5ea; border-radius:18px; color:#22262e; }
+  .pad button:active { background:#dde2ea; transform:scale(.96); }
+  .pad .ghost { background:none; border:none; font-size:16px; color:#8a919d; }
+  .msg { min-height:19px; font-size:13px; color:#c62f35; margin-top:10px; font-weight:600; }
+
+  html, body { height:100%; overflow:hidden; overscroll-behavior:none; }
+  body { position:fixed; inset:0; width:100%; }
+  .card { height:100dvh; min-height:0; overflow:hidden; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="ttl">TV Remote</div>
+    <div class="sub">Enter your PIN</div>
+    <div class="dots" id="dots"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
+    <div class="msg" id="msg"></div>
+    <div class="pad" id="pad"></div>
+  </div>
+<script>
+  var base = location.pathname.indexOf('/remote') === 0 ? '/remote' : '';
+  document.getElementById('faviconLink').href = base + '/favicon.svg';
+  document.getElementById('appleIcon').href = base + '/apple-touch-icon.png';
+  var pin = '', dots = document.querySelectorAll('.dot'), dotsWrap = document.getElementById('dots'), msg = document.getElementById('msg');
+  function buzz() { if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e) {} } }
+  function render() { dots.forEach(function (d, i) { d.className = 'dot' + (i < pin.length ? ' on' : ''); }); }
+  function fail() {
+    dotsWrap.classList.remove('shake'); void dotsWrap.offsetWidth; dotsWrap.classList.add('shake');
+    msg.textContent = 'Wrong PIN'; pin = ''; render();
+    if (navigator.vibrate) { try { navigator.vibrate([40, 40, 40]); } catch (e) {} }
+  }
+  function submit() {
+    fetch(base + '/pin', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ pin: pin }) })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error('x'); }); })
+      .then(function () { location.reload(); })
+      .catch(fail);
+  }
+  function press(k) {
+    buzz();
+    if (k === 'del') { pin = pin.slice(0, -1); render(); return; }
+    if (pin.length >= 4) return;
+    pin += k; render();
+    if (pin.length === 4) { setTimeout(submit, 130); }
+  }
+  var pad = document.getElementById('pad');
+  ['1','2','3','4','5','6','7','8','9','','0','del'].forEach(function (k) {
+    var b = document.createElement('button');
+    if (k === '') { b.className = 'ghost'; b.textContent = ''; b.disabled = true; }
+    else if (k === 'del') { b.className = 'ghost'; b.textContent = '⌫'; }
+    else { b.textContent = k; }
+    if (k !== '') { b.addEventListener('click', function () { press(k); }); }
+    pad.appendChild(b);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (/^[0-9]$/.test(e.key)) press(e.key);
+    if (e.key === 'Backspace') press('del');
+  });
+  document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
+</script>
+</body>
+</html>
