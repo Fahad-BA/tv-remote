@@ -174,6 +174,17 @@
   .apps { margin-top:10px; }
   .app { padding:8px 2px 6px; }
   .botrow { margin-top:10px; }
+
+  /* v19 fit: bottom row fully visible */
+  .remote { padding-bottom:calc(10px + env(safe-area-inset-bottom)); }
+  .scene small { white-space:nowrap; font-size:9px; }
+  .dpad { width:min(216px, 56vw, 24dvh); }
+  .hdr { padding-bottom:6px; }
+  .statusbar { padding-bottom:6px; }
+  .volblock { margin-top:8px; }
+  .scenes { margin-top:8px; }
+  .apps { margin-top:8px; }
+  .botrow { margin-top:8px; }
 </style>
 </head>
 <body>
@@ -222,7 +233,7 @@
       </div>
       <button class="vb-sync" id="btnSync">Sync volume</button>
     </div>
-    <div class="scenes"><button class="scene" data-scene="match">Match<small>Thmanyah · Vol 18</small></button><button class="scene" data-scene="cinema">Cinema<small>Polar TV · Vol 14</small></button><button class="scene" data-scene="youtube">YouTube<small>Vol 15</small></button><button class="scene" data-scene="game">قيم<small>PlayStation</small></button></div>
+    <div class="scenes"><button class="scene" data-scene="match">Match<small>Thmanyah · Vol 18</small></button><button class="scene" data-scene="cinema">Cinema<small>Polar TV · Vol 14</small></button><button class="scene" data-scene="youtube">YouTube<small>Vol 15</small></button><button class="scene" data-scene="game">Game<small>PlayStation</small></button></div>
     <div class="apps">
       <button class="app yt" data-act="app_youtube"><span class="ic">▶</span><span class="lb">YouTube</span></button>
       <button class="app pv" data-act="app_prime"><span class="ic">prime</span><span class="lb">Prime Video</span></button>
