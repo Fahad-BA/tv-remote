@@ -13,7 +13,7 @@
 
 A full-screen web remote for your TV that runs on your own server. Open it on your phone, enter a PIN once, and control the TV from anywhere on your network (or anywhere at all, if you expose it) - no app store, no vendor cloud account on the phone, no subscription.
 
-It was built for one specific setup (a Samsung TV + a Xiaomi Android TV stick + a game console), but nothing in the code is tied to that house. Take it, change the constants, and it is yours.
+It was built for one specific setup (an LG TV + a Xiaomi Android TV stick + a game console), but nothing in the code is tied to that house. Take it, change the constants, and it is yours.
 
 ## Features
 
