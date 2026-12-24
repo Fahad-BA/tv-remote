@@ -20,6 +20,7 @@
     const TUYA_CLI = process.env.TUYA_CLI || '/path/to/tuya.py';
     const ADB_BIN = process.env.ADB_BIN || 'adb';
     const STICK = process.env.TV_STICK || '192.168.1.50:5555';
+        const burst = (code, n) => new Promise((resolve, reject) => execFile('python3', [TUYA_CLI, 'burst', 'tv', code, JSON.stringify(code), String(n)], { timeout: 90000 }, (e, out) => (e || !String(out).includes('"success": true')) ? reject(new Error('tuya')) : resolve()));
     if (rrel === '/' && req.method === 'GET') {
       return send(res, 200, 'text/html; charset=utf-8', page(rauthed ? 'remote.html' : 'pin.html'), Object.assign({}, ROBOTS, { 'Cache-Control': 'no-cache' }));
     }
@@ -51,7 +52,7 @@
         const st = rstate();
         const save = () => { try { atomicJson(RSTATE_FILE, st); } catch (e) {} };
         const volStep = async (dir) => { await run(['set', 'tv', dir > 0 ? 'Volume+' : 'Volume-', JSON.stringify(dir > 0 ? 'Volume+' : 'Volume-')]); st.vol = Math.max(0, Math.min(25, st.vol + dir)); st.muted = false; };
-        const volSet = async (target) => { target = Math.max(0, Math.min(25, Math.round(Number(target) || 0))); let guard = 0; while (st.vol !== target && guard++ < 30) { await volStep(target > st.vol ? 1 : -1); await sleep(110); } };
+        const volSet = async (target) => { target = Math.max(0, Math.min(25, Math.round(Number(target) || 0))); const d = target - st.vol; if (d !== 0) { await burst(d > 0 ? 'Volume+' : 'Volume-', Math.abs(d)); st.vol = target; st.muted = false; } };
         const launchApp = async (key) => { await run(['on', 'tv']); await run(['set', 'tv', 'option', JSON.stringify('hdmi1')]); st.tvOn = true; st.input = 'hdmi1'; await adb(['connect', STICK], 8000).catch(() => {}); await adb(['-s', STICK, 'shell', 'input', 'keyevent', '224'], 8000).catch(() => {}); await adb(['-s', STICK, 'shell', 'monkey', '-p', APPS[key], '-c', 'android.intent.category.LEANBACK_LAUNCHER', '1'], 15000); };
         const execOne = async (input) => {
           if (input === 'off') { await run(['off', 'tv']); st.tvOn = false; }
@@ -86,9 +87,9 @@
             const target = Math.max(0, Math.min(25, parseInt(inputs[0].slice(10), 10) || 0));
             send(res, 200, 'application/json', '{"ok":true,"async":true}', ROBOTS);
             (async () => {
-              for (let i = 0; i < 25; i++) { await run(['set', 'tv', 'Volume-', JSON.stringify('Volume-')]).catch(() => {}); await sleep(110); }
+              await burst('Volume-', 25).catch(() => {});
               st.vol = 0; st.muted = false;
-              for (let i = 0; i < target; i++) { await run(['set', 'tv', 'Volume+', JSON.stringify('Volume+')]).catch(() => {}); await sleep(110); }
+              if (target > 0) await burst('Volume+', target).catch(() => {});
               st.vol = target; save();
             })().catch(() => {});
             return;
