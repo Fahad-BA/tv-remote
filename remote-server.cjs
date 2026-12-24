@@ -1,6 +1,6 @@
 // TV Remote - server block
 // Mount this inside a Node http server's request handler. It expects these helpers from the host file:
-// sign, verify, cookies, send, page, readJsonSafe, and the constants DIR and CONFIG.
+// sign, verify, cookies, send, page, readJsonSafe, atomicJson, and the constants DIR and CONFIG.
 // IR goes through a tuya.py-style CLI (TUYA_CLI below; see the README Setup section for its contract);
 // stick navigation and app launches go over ADB (ADB_BIN and STICK below).
 // PIN state: remote-tv.json (pinSalt + sha256(salt+PIN)) on the server only - never commit it.
@@ -17,6 +17,9 @@
     let rauthed = false;
     if (rtok && verify(rtok)) { try { rauthed = JSON.parse(Buffer.from(rtok.split('.')[0], 'base64url').toString()).r === 1; } catch (e) {} }
     const rfile = (file, type, cache) => { try { const buf = fs.readFileSync(path.join(DIR, file)); return send(res, 200, type, buf, Object.assign({}, ROBOTS, cache ? { 'Cache-Control': 'public, max-age=86400' } : {})); } catch (e) { return send(res, 404, 'text/plain', 'not found', ROBOTS); } };
+    const TUYA_CLI = process.env.TUYA_CLI || '/path/to/tuya.py';
+    const ADB_BIN = process.env.ADB_BIN || 'adb';
+    const STICK = process.env.TV_STICK || '192.168.1.50:5555';
     if (rrel === '/' && req.method === 'GET') {
       return send(res, 200, 'text/html; charset=utf-8', page(rauthed ? 'remote.html' : 'pin.html'), Object.assign({}, ROBOTS, { 'Cache-Control': 'no-cache' }));
     }
@@ -31,43 +34,91 @@
       });
       return;
     }
+    const RSTATE_FILE = path.join(DIR, 'remote-state.json');
+    const rstate = () => { const s = readJsonSafe(RSTATE_FILE, {}); return { vol: (typeof s.vol === 'number' ? Math.max(0, Math.min(25, s.vol)) : 12), muted: !!s.muted, input: s.input || null, tvOn: (typeof s.tvOn === 'boolean' ? s.tvOn : null) }; };
+    let rProbe = null;
     if (rrel === '/tv' && req.method === 'POST') {
       if (!rauthed) return send(res, 401, 'application/json', '{"ok":false}', ROBOTS);
-      let body = ''; req.on('data', c => { body += c; if (body.length > 4096) req.destroy(); });
+      let body = ''; req.on('data', c => { body += c; if (body.length > 8192) req.destroy(); });
       req.on('end', () => {
-        let input = ''; try { input = String(JSON.parse(body || '{}').input || ''); } catch (e) {}
-        // --- Configuration: set these for your own setup (or use env vars) ---
-        const TUYA_CLI = process.env.TUYA_CLI || '/path/to/tuya.py';
-        const ADB_BIN = process.env.ADB_BIN || 'adb';
+        let data = {}; try { data = JSON.parse(body || '{}'); } catch (e) {}
         const run = (args) => new Promise((resolve, reject) => execFile('python3', [TUYA_CLI].concat(args), { timeout: 20000 }, (e, out) => (e || !String(out).includes('"success": true')) ? reject(new Error('tuya')) : resolve()));
         const adb = (args, t) => new Promise((resolve, reject) => execFile(ADB_BIN, args, { timeout: t || 12000 }, (e) => e ? reject(e) : resolve()));
-        const STICK = process.env.TV_STICK || '192.168.1.50:5555';
         const APPS = { app_youtube: 'com.google.android.youtube.tv', app_prime: 'com.amazon.amazonvideo.livingroom', app_thmanyah: 'com.thmanyah.shasha.tv', app_polar: 'com.polartv.app' };
-        const NAV = { up: 19, down: 20, left: 21, right: 22, ok: 23, home: 3, back: 4 };
+        const NAV = { up: 19, down: 20, left: 21, right: 22, ok: 23, home: 3, back: 4, bsp: 67, enter: 66 };
         const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-/--'];
-        (async () => {
-          if (input === 'off') { await run(['off', 'tv']); }
-          else if (input === 'power') { await run(['set', 'tv', 'Power', JSON.stringify('Power')]); }
-          else if (input === 'hdmi4' || input === 'hdmi1') { await run(['on', 'tv']); await run(['set', 'tv', 'option', JSON.stringify(input)]); }
-          else if (input === 'vol_up') { await run(['set', 'tv', 'Volume+', JSON.stringify('Volume+')]); }
-          else if (input === 'vol_down') { await run(['set', 'tv', 'Volume-', JSON.stringify('Volume-')]); }
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const st = rstate();
+        const save = () => { try { atomicJson(RSTATE_FILE, st); } catch (e) {} };
+        const volStep = async (dir) => { await run(['set', 'tv', dir > 0 ? 'Volume+' : 'Volume-', JSON.stringify(dir > 0 ? 'Volume+' : 'Volume-')]); st.vol = Math.max(0, Math.min(25, st.vol + dir)); st.muted = false; };
+        const volSet = async (target) => { target = Math.max(0, Math.min(25, Math.round(Number(target) || 0))); let guard = 0; while (st.vol !== target && guard++ < 30) { await volStep(target > st.vol ? 1 : -1); await sleep(110); } };
+        const launchApp = async (key) => { await run(['on', 'tv']); await run(['set', 'tv', 'option', JSON.stringify('hdmi1')]); st.tvOn = true; st.input = 'hdmi1'; await adb(['connect', STICK], 8000).catch(() => {}); await adb(['-s', STICK, 'shell', 'input', 'keyevent', '224'], 8000).catch(() => {}); await adb(['-s', STICK, 'shell', 'monkey', '-p', APPS[key], '-c', 'android.intent.category.LEANBACK_LAUNCHER', '1'], 15000); };
+        const execOne = async (input) => {
+          if (input === 'off') { await run(['off', 'tv']); st.tvOn = false; }
+          else if (input === 'power') { await run(['set', 'tv', 'Power', JSON.stringify('Power')]); if (st.tvOn !== null) st.tvOn = !st.tvOn; }
+          else if (input === 'hdmi4' || input === 'hdmi1') { await run(['on', 'tv']); await run(['set', 'tv', 'option', JSON.stringify(input)]); st.tvOn = true; st.input = input; }
+          else if (input === 'vol_up') { await volStep(1); }
+          else if (input === 'vol_down') { await volStep(-1); }
           else if (input === 'ch_up') { await run(['set', 'tv', 'Channel+', JSON.stringify('Channel+')]); }
           else if (input === 'ch_down') { await run(['set', 'tv', 'Channel-', JSON.stringify('Channel-')]); }
-          else if (input === 'mute') { await run(['set', 'tv', 'option', JSON.stringify('mute')]); }
+          else if (input === 'mute') { await run(['set', 'tv', 'option', JSON.stringify('mute')]); st.muted = !st.muted; }
           else if (input === 'input') { await run(['set', 'tv', 'option', JSON.stringify('input')]); }
           else if (input === 'menu') { await run(['set', 'tv', 'Menu', JSON.stringify('Menu')]); }
-          else if (Object.prototype.hasOwnProperty.call(NAV, input)) { await adb(['-s', STICK, 'shell', 'input', 'keyevent', String(NAV[input])]); }
-          else if (input.indexOf('digit_') === 0) { const d = input.slice(6); if (DIGITS.indexOf(d) < 0) return send(res, 400, 'application/json', '{"ok":false}', ROBOTS); await run(['set', 'tv', d, JSON.stringify(d)]); }
-          else if (Object.prototype.hasOwnProperty.call(APPS, input)) {
-            await run(['on', 'tv']); await run(['set', 'tv', 'option', JSON.stringify('hdmi1')]);
-            await adb(['connect', STICK], 8000).catch(() => {});
-            await adb(['-s', STICK, 'shell', 'input', 'keyevent', '224'], 8000).catch(() => {});
-            await adb(['-s', STICK, 'shell', 'monkey', '-p', APPS[input], '-c', 'android.intent.category.LEANBACK_LAUNCHER', '1'], 15000);
+          else if (Object.prototype.hasOwnProperty.call(NAV, input)) { await adb(['connect', STICK], 5000).catch(() => {}); await adb(['-s', STICK, 'shell', 'input', 'keyevent', String(NAV[input])]); }
+          else if (input.indexOf('digit_') === 0) { const d = input.slice(6); if (DIGITS.indexOf(d) < 0) return false; await run(['set', 'tv', d, JSON.stringify(d)]); }
+          else if (Object.prototype.hasOwnProperty.call(APPS, input)) { await launchApp(input); }
+          else if (input.indexOf('vol_set:') === 0) { await volSet(input.slice(8)); save(); }
+          else if (input.indexOf('text:') === 0) {
+            const enc = input.slice(5).slice(0, 120).replace(/%/g, '%25').replace(/ /g, '%s').replace(/[^A-Za-z0-9\u0600-\u06FF%.,?!@:\/\-_+=]/g, '');
+            if (enc) { await adb(['connect', STICK], 5000).catch(() => {}); await adb(['-s', STICK, 'shell', 'input', 'text', enc]); }
           }
-          else return send(res, 400, 'application/json', '{"ok":false}', ROBOTS);
-          return send(res, 200, 'application/json', '{"ok":true}', ROBOTS);
+          else if (input.indexOf('scene:') === 0) {
+            const SC = { match: ['app_thmanyah', 18], cinema: ['app_prime', 14], youtube: ['app_youtube', 15] };
+            const sc = SC[input.slice(6)]; if (!sc) return false;
+            await launchApp(sc[0]); await volSet(sc[1]); save();
+          }
+          else return false;
+          return true;
+        };
+        (async () => {
+          const inputs = Array.isArray(data.inputs) ? data.inputs.map(String).slice(0, 40) : [String(data.input || '')];
+          if (inputs.length === 1 && inputs[0].indexOf('calibrate:') === 0) {
+            const target = Math.max(0, Math.min(25, parseInt(inputs[0].slice(10), 10) || 0));
+            send(res, 200, 'application/json', '{"ok":true,"async":true}', ROBOTS);
+            (async () => {
+              for (let i = 0; i < 25; i++) { await run(['set', 'tv', 'Volume-', JSON.stringify('Volume-')]).catch(() => {}); await sleep(110); }
+              st.vol = 0; st.muted = false;
+              for (let i = 0; i < target; i++) { await run(['set', 'tv', 'Volume+', JSON.stringify('Volume+')]).catch(() => {}); await sleep(110); }
+              st.vol = target; save();
+            })().catch(() => {});
+            return;
+          }
+          for (const inp of inputs) { const ok = await execOne(inp); if (!ok) return send(res, 400, 'application/json', '{"ok":false}', ROBOTS); if (inputs.length > 1) await sleep(70); }
+          save();
+          return send(res, 200, 'application/json', JSON.stringify({ ok: true, vol: st.vol, muted: st.muted, input: st.input, tvOn: st.tvOn }), ROBOTS);
         })().catch(() => { try { send(res, 502, 'application/json', '{"ok":false}', ROBOTS); } catch (e) {} });
       });
+      return;
+    }
+    if (rrel === '/status' && req.method === 'GET') {
+      if (!rauthed) return send(res, 401, 'application/json', '{"ok":false}', ROBOTS);
+      const st = rstate();
+      const baseObj = { ok: true, vol: st.vol, muted: st.muted, input: st.input, tvOn: st.tvOn };
+      if (rProbe && Date.now() - rProbe.at < 5000) return send(res, 200, 'application/json', JSON.stringify(Object.assign({}, baseObj, rProbe.data)), ROBOTS);
+      const adbOut = (args, t) => new Promise((resolve, reject) => execFile(ADB_BIN, args, { timeout: t || 9000 }, (e, out) => e ? reject(e) : resolve(String(out || ''))));
+      (async () => {
+        const data = { stickOnline: false, stickAwake: null, stickVol: null };
+        try {
+          await adbOut(['connect', STICK], 5000).catch(() => {});
+          const pw = await adbOut(['-s', STICK, 'shell', 'dumpsys', 'power'], 7000);
+          data.stickOnline = true; data.stickAwake = pw.indexOf('mWakefulness=Awake') >= 0;
+          const au = await adbOut(['-s', STICK, 'shell', 'dumpsys', 'audio'], 7000).catch(() => '');
+          const m = au.match(/- STREAM_MUSIC:\s[\s\S]{0,600}?Max: (\d+)[\s\S]{0,200}?streamVolume:(\d+)/);
+          if (m) data.stickVol = Math.round((parseInt(m[2], 10) / Math.max(1, parseInt(m[1], 10))) * 100);
+        } catch (e) {}
+        rProbe = { at: Date.now(), data };
+        return send(res, 200, 'application/json', JSON.stringify(Object.assign({}, baseObj, data)), ROBOTS);
+      })().catch(() => { try { send(res, 200, 'application/json', JSON.stringify(Object.assign({}, baseObj, { stickOnline: false, stickAwake: null, stickVol: null })), ROBOTS); } catch (e) {} });
       return;
     }
     if (rrel === '/manifest.webmanifest' && req.method === 'GET') {
@@ -83,130 +134,4 @@
     if (rrel === '/icon-512.png' && req.method === 'GET') return rfile('remote-icon-512.png', 'image/png', true);
     if (rrel === '/app-thmanyah.png' && req.method === 'GET') return rfile('app-thmanyah.png', 'image/png', true);
     return send(res, 404, 'text/plain', 'not found', ROBOTS);
-  }
-
-  // --- Public read-only share: AI Fluency section (token link, built 2026-12-23) ---
-  // Token lives in share-ai.json (delete file / change token to revoke).
-  // Exposes ONLY: the ai-fluency intro, its 8 lessons (audio + full script)
-  // and its quizzes. Quiz submit grades in memory only — nothing is written.
-  const SHARE_AI_LESSONS = ['ai-ep1','ai-ep2','ai-ep3','ai-ep4','ai-ep5','ai-ep6','ai-ep7','ai-ep8'];
-  const SHARE_AI_QUIZZES = SHARE_AI_LESSONS.concat(['ai-final']);
-  const shareMatch = url.pathname.match(/^\/share\/ai-fluency\/([A-Za-z0-9_-]+)(\/.*)?$/);
-  if (shareMatch) {
-    const ROBOTS = { 'X-Robots-Tag': 'noindex, nofollow' };
-    const cfg = readJsonSafe(path.join(DIR, 'share-ai.json'), {});
-    const expected = cfg && typeof cfg.token === 'string' ? cfg.token : '';
-    let tokenOk = false;
-    if (expected) {
-      const a = crypto.createHash('sha256').update(shareMatch[1]).digest();
-      const b = crypto.createHash('sha256').update(expected).digest();
-      tokenOk = crypto.timingSafeEqual(a, b);
-    }
-    if (!tokenOk) return send(res, 404, 'text/plain', 'not found');
-    const rest = shareMatch[2] || '/';
-    if (rest === '/') {
-      if (req.method !== 'GET') return send(res, 405, 'text/plain', 'method not allowed', ROBOTS);
-      return send(res, 200, 'text/html; charset=utf-8', page('share-ai.html'), ROBOTS);
-    }
-    if (rest === '/api/intro' && req.method === 'GET') {
-      const items = (readJsonSafe(path.join(DIR, 'mukhtar.json'), { items: [] }).items || []);
-      const it = items.find(x => x.id === 'ai-fluency-intro');
-      if (!it) return send(res, 404, 'application/json', '{"ok":false}', ROBOTS);
-      return send(res, 200, 'application/json; charset=utf-8', JSON.stringify({ title: it.title || '', summary: it.summary || '', content: it.content || '' }), ROBOTS);
-    }
-    if (rest === '/api/lessons' && req.method === 'GET') {
-      const items = (readJsonSafe(path.join(DIR, 'podcasts.json'), { items: [] }).items || [])
-        .filter(i => i.series === 'ai-fluency')
-        .map(i => { const id = String(i.file || '').split('/').pop().replace(/\.mp3$/i, ''); return { id, title: i.title || '', dur: i.dur || '', date: i.date || '' }; })
-        .filter(x => SHARE_AI_LESSONS.includes(x.id))
-        .sort((a, b) => a.id.localeCompare(b.id));
-      return send(res, 200, 'application/json; charset=utf-8', JSON.stringify({ items }), ROBOTS);
-    }
-    const sLesson = rest.match(/^\/api\/lesson\/([A-Za-z0-9_-]+)$/);
-    if (sLesson && req.method === 'GET') {
-      const id = sLesson[1];
-      if (!SHARE_AI_LESSONS.includes(id)) return send(res, 404, 'application/json', '{"ok":false}', ROBOTS);
-      const items = (readJsonSafe(path.join(DIR, 'podcasts.json'), { items: [] }).items || []);
-      const ep = items.find(i => String(i.file || '').split('/').pop().replace(/\.mp3$/i, '') === id);
-      if (!ep) return send(res, 404, 'application/json', '{"ok":false}', ROBOTS);
-      const q = readJsonSafe(QUIZZES, {})[id];
-      return send(res, 200, 'application/json; charset=utf-8', JSON.stringify({
-        episode: id, title: ep.title || '', desc: ep.desc || '', dur: ep.dur || '', date: ep.date || '',
-        file: '/share/ai-fluency/' + shareMatch[1] + '/audio/' + id + '.mp3',
-        hasQuiz: !!q, total: q ? (q.questions || []).length : 0,
-        script: readJsonSafe(SCRIPTS, {})[id] || ''
-      }), ROBOTS);
-    }
-    const sAudio = rest.match(/^\/audio\/(ai-ep[1-8])\.mp3$/);
-    if (sAudio && req.method === 'GET') {
-      const fp = path.join(DIR, 'podcasts', sAudio[1] + '.mp3');
-      if (!fs.existsSync(fp)) return send(res, 404, 'text/plain', 'not found', ROBOTS);
-      const st = fs.statSync(fp);
-      const range = req.headers.range;
-      if (range) {
-        const m = /bytes=(\d*)-(\d*)/.exec(range);
-        const start = m && m[1] ? parseInt(m[1]) : 0;
-        const end = m && m[2] ? parseInt(m[2]) : st.size - 1;
-        res.writeHead(206, { 'Content-Type': 'audio/mpeg', 'Content-Range': 'bytes ' + start + '-' + end + '/' + st.size, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'X-Robots-Tag': 'noindex, nofollow' });
-        return fs.createReadStream(fp, { start, end }).pipe(res);
-      }
-      res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Content-Length': st.size, 'X-Robots-Tag': 'noindex, nofollow' });
-      return fs.createReadStream(fp).pipe(res);
-    }
-    const sQuizGet = rest.match(/^\/api\/quiz\/([A-Za-z0-9_-]+)$/);
-    if (sQuizGet && req.method === 'GET') {
-      if (!SHARE_AI_QUIZZES.includes(sQuizGet[1])) return send(res, 404, 'application/json', '{"ok":false}', ROBOTS);
-      return handleQuizGet(res, sQuizGet[1]);
-    }
-    const sQuizSubmit = rest.match(/^\/api\/quiz\/([A-Za-z0-9_-]+)\/submit$/);
-    if (sQuizSubmit && req.method === 'POST') {
-      if (!SHARE_AI_QUIZZES.includes(sQuizSubmit[1])) return send(res, 404, 'application/json', '{"ok":false}', ROBOTS);
-      return handleShareQuizSubmit(req, res, sQuizSubmit[1]);
-    }
-    return send(res, 404, 'text/plain', 'not found', ROBOTS);
-  }
-  if (!authed) return send(res, 200, 'text/html; charset=utf-8', page('login.html'));
-  if (url.pathname === '/api/usage') return jsonFile(res, 'usage.json', '{"percent":null,"checkedAt":null,"resetAt":null}');
-  if (url.pathname === '/api/tasks') return jsonFile(res, 'data.json', '{"tasks":[],"updatedAt":null}');
-  if (url.pathname === '/api/article-request' && req.method === 'POST') return handleArticleRequest(req,res);
-  if (url.pathname === '/api/feed') return send(res, 200, 'application/json; charset=utf-8', JSON.stringify(stripBodies(feedData())));
-  if (url.pathname === '/api/podcasts') return jsonFile(res, 'podcasts.json', '{"items":[]}');
-  if (url.pathname === '/api/quizzes') return send(res, 200, 'application/json; charset=utf-8', JSON.stringify(quizIndex()));
-  const quizGet=url.pathname.match(/^\/api\/quiz\/([A-Za-z0-9_-]+)$/);
-  if (quizGet && req.method === 'GET') return handleQuizGet(res, quizGet[1]);
-  const quizSubmit=url.pathname.match(/^\/api\/quiz\/([A-Za-z0-9_-]+)\/submit$/);
-  if (quizSubmit && req.method === 'POST') return handleQuizSubmit(req, res, quizSubmit[1]);
-  const lessonGet=url.pathname.match(/^\/api\/lesson\/([A-Za-z0-9_-]+)$/);
-  if (lessonGet && req.method === 'GET') return handleLessonGet(res, lessonGet[1]);
-  if (url.pathname.startsWith('/podcasts/') && url.pathname.endsWith('.mp3')) {
-    const fp = path.join(DIR, 'podcasts', path.basename(url.pathname));
-    if (fs.existsSync(fp)) {
-      const st = fs.statSync(fp);
-      const range = req.headers.range;
-      if (range) {
-        const m = /bytes=(\d*)-(\d*)/.exec(range);
-        const start = m && m[1] ? parseInt(m[1]) : 0;
-        const end = m && m[2] ? parseInt(m[2]) : st.size - 1;
-        res.writeHead(206, {'Content-Type': 'audio/mpeg', 'Content-Range': 'bytes ' + start + '-' + end + '/' + st.size, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1});
-        return fs.createReadStream(fp, {start, end}).pipe(res);
-      }
-      res.writeHead(200, {'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Content-Length': st.size});
-      return fs.createReadStream(fp).pipe(res);
-    }
-  }
-  if (url.pathname.startsWith('/videos/') && url.pathname.endsWith('.mp4')) {
-    const fp = path.join(DIR, 'videos', path.basename(url.pathname));
-    if (fs.existsSync(fp)) {
-      const st = fs.statSync(fp);
-      const range = req.headers.range;
-      if (range) {
-        const m = /bytes=(\d*)-(\d*)/.exec(range);
-        const start = m && m[1] ? parseInt(m[1]) : 0;
-        const end = m && m[2] ? parseInt(m[2]) : st.size - 1;
-        res.writeHead(206, {'Content-Type': 'video/mp4', 'Content-Range': 'bytes ' + start + '-' + end + '/' + st.size, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1});
-        return fs.createReadStream(fp, {start, end}).pipe(res);
-      }
-      res.writeHead(200, {'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': st.size});
-      return fs.createReadStream(fp).pipe(res);
-    }
   }

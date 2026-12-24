@@ -25,6 +25,11 @@ It was built for one specific setup (an LG TV + a Xiaomi Android TV stick + a ga
 - **D-pad, Home, Back** - sent to the stick over ADB, so menus behave exactly like the original remote.
 - **Number pad** - hidden behind a toggle, for channels and PIN fields.
 - **Installable PWA** - add it to the home screen and it runs as a standalone app: full-bleed, no scroll, no pinch-zoom, haptic ticks on press.
+- **Live status bar** — stick connectivity, current input and the stick's real volume, polled from the server
+- **Volume sync** — the server keeps the volume model; one tap re-calibrates it (down to the floor, then up to the shown level)
+- **Scenes** — one tap: power + input + app + volume (Match / Cinema / YouTube presets)
+- **On-screen keyboard** — type on your phone, the text lands on the TV over ADB
+- **Batched commands** — rapid D-pad presses are grouped into a single request
 
 ## How it works
 

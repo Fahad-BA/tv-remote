@@ -137,6 +137,25 @@
   .vb-presets button:active { transform:scale(.95); }
   .vb-presets button.active { background:#22262e; color:#fff; border-color:#22262e; }
   .pad-open .volblock { display:none; }
+
+  .statusbar { display:flex; align-items:center; gap:7px; padding:0 6px 10px; font-size:12px; font-weight:600; color:#8a919d; }
+  .sdot { width:9px; height:9px; border-radius:50%; background:#c3c9d4; flex:none; }
+  .sdot.on { background:#2fbf71; }
+  .sdot.off { background:#e5484d; }
+  .scenes { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:14px; }
+  .scene { padding:11px 0; font-size:13.5px; font-weight:700; color:#3a3f49; background:#fff; border:1px solid #e2e5ea; border-radius:14px; transition:transform .08s, background .12s; }
+  .scene:active { transform:scale(.96); background:#eef0f3; }
+  .scene small { display:block; font-size:10px; font-weight:600; color:#9aa1ad; margin-top:1px; }
+  .vb-sync { margin-top:10px; width:100%; padding:8px 0; font-size:12.5px; font-weight:700; color:#0057b8; background:none; border:none; }
+  .vb-sync:active { opacity:.55; }
+  .vb-sync:disabled { color:#9aa1ad; }
+  .kbd { display:none; gap:8px; margin-top:14px; }
+  .kbd.open { display:flex; }
+  .kbd input { flex:1; min-width:0; padding:12px 14px; font-size:16px; font-family:inherit; color:#22262e; background:#fff; border:1px solid #e2e5ea; border-radius:14px; outline:none; }
+  .kbd input:focus { border-color:#7aa7ff; }
+  .kbd button { flex:none; padding:0 15px; font-size:14px; font-weight:700; color:#3a3f49; background:#eef0f3; border:1px solid #e2e5ea; border-radius:14px; }
+  .kbd button:active { background:#dde2ea; }
+  .remote.kbd-open .volblock, .remote.kbd-open .apps, .remote.kbd-open .scenes { display:none; }
 </style>
 </head>
 <body>
@@ -146,6 +165,7 @@
       <div class="ttl">Fahad’s TV</div>
       <button class="dots" id="btnPadTop">•••</button>
     </div>
+    <div class="statusbar"><span class="sdot" id="sDot"></span><span id="sTxt">Checking…</span></div>
     <div class="grid">
       <button class="cell red" data-act="power"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M6.3 6.5a8 8 0 1 0 11.4 0"/></svg><span class="lb">Power</span></button>
       <button class="cell" data-act="input"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M9 21h6M12 17v4"/></svg><span class="lb">Input</span></button>
@@ -182,7 +202,9 @@
       <div class="vb-presets">
         <button data-level="10">10</button><button data-level="15">15</button><button data-level="20">20</button><button data-level="25">25</button>
       </div>
+      <button class="vb-sync" id="btnSync">Sync volume</button>
     </div>
+    <div class="scenes"><button class="scene" data-scene="match">Match<small>Thmanyah · Vol 18</small></button><button class="scene" data-scene="cinema">Cinema<small>Prime · Vol 14</small></button><button class="scene" data-scene="youtube">YouTube<small>Vol 15</small></button></div>
     <div class="apps">
       <button class="app yt" data-act="app_youtube"><span class="ic">▶</span><span class="lb">YouTube</span></button>
       <button class="app pv" data-act="app_prime"><span class="ic">prime</span><span class="lb">Prime Video</span></button>
@@ -190,8 +212,10 @@
       <button class="app pl" data-act="app_polar"><span class="ic">Polar</span><span class="lb">Polar TV</span></button>
     </div>
     <div class="numpad" id="numpad"></div>
+    <div class="kbd" id="kbd"><input id="kbdInput" type="text" placeholder="Type for the TV…" autocomplete="off" autocapitalize="off"><button id="kbdSend">Send</button><button id="kbdBs" aria-label="Backspace">⌫</button><button id="kbdEnter" aria-label="Enter">⏎</button></div>
     <div class="botrow">
       <button class="round" id="btnPad"><span class="tdots">•••</span></button>
+      <button class="round" id="btnKbd" aria-label="Keyboard"><span style="font-size:11px;font-weight:700">ABC</span></button>
       
     </div>
   </div>
@@ -286,5 +310,109 @@
   msw.addEventListener('click', function () { msw.classList.toggle('on'); send('mute'); });
   render();
 </script>
+
+<script>
+// --- v15: status, scenes, keyboard, volume sync, command batching ---
+(function () {
+  var origSend = window.send;
+  var origQueueTo = window.queueTo;
+  function post(body) {
+    return fetch(base + '/tv', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error('x'); return j; }); });
+  }
+  // batching: navigation presses queue for 120ms, then go as one request
+  var Q = [], qTimer = null;
+  function flushQ() {
+    if (!Q.length) return;
+    var items = Q; Q = [];
+    post({ inputs: items }).then(function (j) { adoptVol(j); }).catch(function () { showToast('Failed — try again', true); });
+  }
+  function queueAct(act) { buzz(); Q.push(act); clearTimeout(qTimer); qTimer = setTimeout(flushQ, 120); }
+  var QUEUED = { up: 1, down: 1, left: 1, right: 1, ok: 1, home: 1, back: 1, bsp: 1, enter: 1 };
+  window.send = function (act) {
+    if (QUEUED[act]) { queueAct(act); return; }
+    buzz();
+    post({ input: act }).then(function (j) { adoptVol(j); showToast('Done ✓'); pollStatus(); })
+      .catch(function () { showToast('Failed — try again', true); });
+  };
+  // volume: one vol_set per change instead of a stream of single steps
+  var volChain = Promise.resolve(), lastLocalVolAt = 0;
+  window.queueTo = function (target) {
+    target = Math.max(0, Math.min(MAXV, target));
+    level = target; lastLocalVolAt = Date.now();
+    try { localStorage.setItem('saadRemoteVol25', String(level)); } catch (e) {}
+    render();
+    var t = target;
+    volChain = volChain.then(function () { return post({ input: 'vol_set:' + t }); })
+      .then(function (j) { adoptVol(j); }).catch(function () {});
+  };
+  function adoptVol(j) {
+    if (j && typeof j.vol === 'number' && j.vol !== level && !window.dragging) {
+      level = j.vol;
+      try { localStorage.setItem('saadRemoteVol25', String(level)); } catch (e) {}
+      render();
+    }
+  }
+  // status bar
+  var sDot = document.getElementById('sDot'), sTxt = document.getElementById('sTxt'), firstPoll = true;
+  function pollStatus() {
+    fetch(base + '/status', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j || !j.ok) return;
+      sDot.className = 'sdot ' + (j.stickOnline ? 'on' : 'off');
+      var parts = [];
+      parts.push(j.stickOnline ? 'Stick connected' : 'Stick offline');
+      if (j.tvOn === false) parts.push('TV off');
+      if (j.input === 'hdmi1') parts.push('Xiaomi'); else if (j.input === 'hdmi4') parts.push('PlayStation');
+      if (j.stickVol !== null && j.stickVol !== undefined) parts.push('Stick vol ' + j.stickVol + '%');
+      sTxt.textContent = parts.join(' · ');
+      if (firstPoll) {
+        firstPoll = false;
+        var msw = document.getElementById('muteSwitch');
+        if (msw) msw.classList.toggle('on', !!j.muted);
+      }
+      if (Date.now() - lastLocalVolAt > 4000) adoptVol(j);
+    }).catch(function () {});
+  }
+  pollStatus(); setInterval(pollStatus, 20000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) pollStatus(); });
+  // scenes
+  document.querySelectorAll('.scene').forEach(function (b) {
+    b.addEventListener('click', function () {
+      buzz();
+      post({ input: 'scene:' + b.getAttribute('data-scene') })
+        .then(function (j) { adoptVol(j); showToast('Scene ready ✓'); pollStatus(); })
+        .catch(function () { showToast('Scene failed', true); });
+    });
+  });
+  // volume sync (calibration)
+  var btnSync = document.getElementById('btnSync');
+  btnSync.addEventListener('click', function () {
+    buzz(); btnSync.disabled = true; btnSync.textContent = 'Syncing…';
+    post({ input: 'calibrate:' + level }).then(function () {
+      showToast('Syncing volume — a few seconds');
+      setTimeout(function () { btnSync.disabled = false; btnSync.textContent = 'Sync volume'; pollStatus(); }, 30000);
+    }).catch(function () { btnSync.disabled = false; btnSync.textContent = 'Sync volume'; showToast('Sync failed', true); });
+  });
+  // keyboard panel
+  var kbd = document.getElementById('kbd'), kbdInput = document.getElementById('kbdInput');
+  document.getElementById('btnKbd').addEventListener('click', function () {
+    buzz(); kbd.classList.toggle('open');
+    document.querySelector('.remote').classList.toggle('kbd-open', kbd.classList.contains('open'));
+    if (kbd.classList.contains('open')) setTimeout(function () { kbdInput.focus(); }, 60);
+  });
+  function sendText() {
+    var v = kbdInput.value.replace(/^\s+|\s+$/g, '');
+    if (!v) return;
+    buzz();
+    post({ input: 'text:' + v }).then(function () { showToast('Text sent ✓'); kbdInput.value = ''; })
+      .catch(function () { showToast('Text failed', true); });
+  }
+  document.getElementById('kbdSend').addEventListener('click', sendText);
+  kbdInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); sendText(); } });
+  document.getElementById('kbdBs').addEventListener('click', function () { queueAct('bsp'); });
+  document.getElementById('kbdEnter').addEventListener('click', function () { queueAct('enter'); flushQ(); });
+})();
+</script>
+
 </body>
 </html>
