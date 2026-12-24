@@ -74,6 +74,7 @@
             if (enc) { await adb(['connect', STICK], 5000).catch(() => {}); await adb(['-s', STICK, 'shell', 'input', 'text', enc]); }
           }
           else if (input.indexOf('scene:') === 0) {
+            if (input === 'scene:game') { await run(['on', 'tv']); await run(['set', 'tv', 'option', JSON.stringify('hdmi4')]); st.tvOn = true; st.input = 'hdmi4'; save(); return true; }
             const SC = { match: ['app_thmanyah', 18], cinema: ['app_polar', 14], youtube: ['app_youtube', 15] };
             const sc = SC[input.slice(6)]; if (!sc) return false;
             await launchApp(sc[0]); await volSet(sc[1]); save();
